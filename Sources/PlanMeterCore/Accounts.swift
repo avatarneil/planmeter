@@ -276,9 +276,17 @@ public enum AccountDiscovery {
                 displayName: name,
                 accentColorHex: grok.accentColorHex,
                 suggestedGroup: GroupHeuristics.suggest(displayName: name, email: nil, plan: nil),
-                sourceDescription: "\(grokHome)/sessions"
+                sourceDescription: grokHome
             ))
-            result.sources.append(ScanSource(provider: .grok, rootDir: "\(grokHome)/sessions", fileName: "updates.jsonl", fixedAccountId: Account.grokDefaultId))
+            let hosts = ["agent-host", "agent-host-daemon"]
+                .map { "\(grokHome)/\($0)/sessions" }.filter(PathUtil.isDirectory)
+            let legacy = "\(grokHome)/sessions"
+            if hosts.isEmpty || PathUtil.isDirectory(legacy) {
+                result.sources.append(ScanSource(provider: .grok, rootDir: legacy, fileName: "updates.jsonl", fixedAccountId: Account.grokDefaultId))
+            }
+            for root in hosts {
+                result.sources.append(ScanSource(provider: .grok, rootDir: root, fileName: "usage.json", fixedAccountId: Account.grokDefaultId))
+            }
         }
 
         // OpenCode ------------------------------------------------------

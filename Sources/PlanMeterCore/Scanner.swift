@@ -33,8 +33,8 @@ struct ScanCacheDocument: Codable {
 public actor ScanCache {
     /// Bump whenever parser output changes shape or semantics; cached entries
     /// are keyed only on file size and mtime, so stale logic would otherwise
-    /// survive a rebuild. Version 8 updates Antigravity SQLite conversation parsing.
-    static let version = 8
+    /// survive a rebuild. Version 9 honors Grok's primary model.
+    static let version = 9
     let url: URL
     var files: [String: FileScanEntry] = [:]
     var dirty = false
@@ -110,8 +110,7 @@ public enum Scanner {
         var live: Set<String> = []
 
         for source in sources {
-            let files = listFiles(root: source.rootDir, sinceMs: sinceMs, fileName: source.fileName, provider: source.provider)
-            if files == nil {
+            guard var files = listFiles(root: source.rootDir, sinceMs: sinceMs, fileName: source.fileName, provider: source.provider) else {
                 output.sources.append(SourceReport(provider: source.provider, path: source.rootDir, status: .missing, scannedFiles: 0, reusedFiles: 0, skippedFiles: 0, message: "Directory not found."))
                 continue
             }
@@ -119,11 +118,18 @@ public enum Scanner {
             var reused = 0
             var skipped = 0
             var malformed = 0
+            // Session databases indicate activity, but aren't usage reports.
+            if source.provider == .grok {
+                let count = files.count
+                files.removeAll { $0.path.hasSuffix("/session.sqlite") }
+                skipped = count - files.count
+            }
+            let missingUsage = skipped
 
             // Parse in parallel; the JSONL parsing dominates and is CPU bound.
             let entries: [(String, FileScanEntry, Bool)] = await withTaskGroup(of: (String, FileScanEntry, Bool)?.self) { group in
                 var results: [(String, FileScanEntry, Bool)] = []
-                var pending = files!.makeIterator()
+                var pending = files.makeIterator()
                 var inFlight = 0
                 let width = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount))
                 func launch(_ file: TranscriptFile) {
@@ -165,7 +171,10 @@ public enum Scanner {
             }
             let status: SourceStatus = (skipped > 0 || malformed > 0) ? .partial : .ok
             var message: String?
-            if skipped > 0 { message = "\(skipped) files could not be read." }
+            if skipped > missingUsage { message = "\(skipped - missingUsage) files could not be read." }
+            if missingUsage > 0 {
+                message = (message.map { $0 + " " } ?? "") + "Found \(missingUsage) Grok session(s) with session.sqlite but no usage.json. Token counts are unavailable for those sessions."
+            }
             if malformed > 0 { message = (message.map { $0 + " " } ?? "") + "\(malformed) malformed lines." }
             output.sources.append(SourceReport(provider: source.provider, path: source.rootDir, status: status, scannedFiles: scanned, reusedFiles: reused, skippedFiles: skipped, message: message))
         }
@@ -197,7 +206,7 @@ public enum Scanner {
         return output
     }
 
-    /// Lists transcript files (`.jsonl` or Antigravity `.db`) under `root`
+    /// Lists transcripts and Grok sessions missing usage reports under `root`
     /// modified at or after `sinceMs`. Returns nil when the root does not exist.
     static func listFiles(root: String, sinceMs: Int64, fileName: String?, provider: ProviderKind = .claude) -> [TranscriptFile]? {
         let fm = FileManager.default
@@ -209,7 +218,11 @@ public enum Scanner {
         var seenPaths: Set<String> = []
         for case let url as URL in enumerator {
             let name = url.lastPathComponent
-            if let fileName {
+            let grokDatabase = provider == .grok && fileName == "usage.json" && name == "session.sqlite"
+            if grokDatabase {
+                let usage = url.deletingLastPathComponent().appendingPathComponent("usage.json")
+                if fm.fileExists(atPath: usage.path) { continue }
+            } else if let fileName {
                 if name != fileName { continue }
             } else if provider == .antigravity {
                 if !name.hasSuffix(".db") || name == "conversation_summaries.db" { continue }
@@ -223,7 +236,7 @@ public enum Scanner {
             let dbMtimeMs = Int64(((values.contentModificationDate ?? .distantPast).timeIntervalSince1970 * 1000).rounded())
             var size = Int64(values.fileSize ?? 0)
             var mtimeMs = dbMtimeMs
-            if provider == .antigravity {
+            if provider == .antigravity || grokDatabase {
                 let walURL = URL(fileURLWithPath: targetURL.path + "-wal")
                 if let walValues = try? walURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
                    walValues.isRegularFile == true {
@@ -272,35 +285,31 @@ public enum Scanner {
             }
         }
 
+        var codexState = CodexScanState()
         if source.provider == .antigravity {
             guard let records = AntigravityReader.parseDatabase(path: file.path, fallbackTimestampMs: file.dbMtimeMs ?? file.mtimeMs) else {
                 return nil
             }
             for record in records { fold(record) }
-            var entry = FileScanEntry(
-                size: file.size,
-                mtimeMs: file.mtimeMs,
-                cells: cells.map { CellEntry(key: $0.key, cell: $0.value) },
-                rateLimits: nil,
-                malformed: malformed
-            )
-            entry.threads = threadCells.map { ThreadCellEntry(sessionId: $0.key.session, key: $0.key.cell, cell: $0.value, sourcePath: file.path) }
-            return entry
-        }
-
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: file.path), options: [.mappedIfSafe]) else { return nil }
-        var codexState = source.provider == .codex ? CodexParser.preparedState(data: data) : CodexScanState()
-
-        data.forEachLine { line in
-            switch source.provider {
-            case .claude:
-                if let r = ClaudeParser.parse(line: line) { fold(r) }
-            case .codex:
-                if let r = CodexParser.parse(line: line, state: &codexState) { fold(r) }
-            case .grok:
-                for r in GrokParser.parse(line: line) { fold(r) }
-            case .antigravity, .opencode, .cursor:
-                break
+        } else {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: file.path), options: [.mappedIfSafe]) else { return nil }
+            if source.provider == .grok && source.fileName == "usage.json" {
+                guard let records = GrokParser.parseUsageFile(data) else { return nil }
+                for record in records { fold(record) }
+            } else {
+                if source.provider == .codex { codexState = CodexParser.preparedState(data: data) }
+                data.forEachLine { line in
+                    switch source.provider {
+                    case .claude:
+                        if let r = ClaudeParser.parse(line: line) { fold(r) }
+                    case .codex:
+                        if let r = CodexParser.parse(line: line, state: &codexState) { fold(r) }
+                    case .grok:
+                        for r in GrokParser.parse(line: line) { fold(r) }
+                    case .antigravity, .opencode, .cursor:
+                        break
+                    }
+                }
             }
         }
 
