@@ -85,6 +85,47 @@ final class CodexParserTests: XCTestCase {
 }
 
 final class GrokParserTests: XCTestCase {
+    func testHostUsageAndMissingDaemonCounters() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func write(_ path: String, _ text: String) throws {
+            let file = home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        try write("agent-host-daemon/sessions/a/session.sqlite", "")
+        try write("agent-host/sessions/b/session.sqlite", "")
+        let turn = #"{"turnId":"t","endedAt":"2026-12-10T09:16:31.013236+00:00","modelUsage":{"grok-4.6":{"inputTokens":100,"cachedReadTokens":25,"outputTokens":10}}}"#
+        try write("agent-host/sessions/b/usage.json", """
+        {
+          "sessionId":"b","session":{"inputTokens":100,"outputTokens":10},
+          "turns":[\(turn),\(turn)]
+        }
+        """)
+        let sources = AccountDiscovery.discover(settings: nil, environment: ["GROK_HOME": home.path])
+            .sources.filter { $0.provider == .grok }
+        let cache = ScanCache(url: home.appendingPathComponent("cache.json"))
+        let scan = await Scanner.scan(sources: sources, openCodeDatabase: nil, sinceMs: 0, cache: cache)
+        XCTAssertEqual(scan.sources.count, 2)
+        let partial = try XCTUnwrap(scan.sources.first { $0.status == .partial })
+        XCTAssertTrue(partial.message?.contains("session.sqlite") == true)
+        XCTAssertEqual(scan.threads.count, 1)
+        let thread = try XCTUnwrap(scan.threads.first)
+        XCTAssertEqual(thread.sessionId, "b")
+        XCTAssertEqual(thread.key.model, "grok-4.6")
+        XCTAssertEqual(thread.key.startMs, ISO8601.parseMs("2026-12-10T09:16:00Z"))
+        XCTAssertEqual(thread.cell.totals.uncachedInput, 75)
+        XCTAssertEqual(thread.cell.totals.total, 110)
+
+        try write("agent-host-daemon/sessions/a/usage.json", """
+        {"sessionId":"a","turns":[{"endedAt":"2026-12-11T01:00:00Z","primaryModelId":"grok-test","outputTokens":5}]}
+        """)
+        let warm = await Scanner.scan(sources: sources, openCodeDatabase: nil, sinceMs: 0, cache: cache)
+        XCTAssertTrue(warm.sources.allSatisfy { $0.status == .ok })
+        XCTAssertEqual(warm.sources.map(\.reusedFiles).reduce(0, +), 1)
+        XCTAssertEqual(Set(warm.cells.keys.map(\.model)), ["grok-test", "grok-4.6"])
+    }
+
     func testSplitsPerModelAndProRatesCost() {
         let line = """
         {"timestamp":1788400000,"params":{"sessionId":"g1","_meta":{"agentTimestampMs":1788400000123},"update":{"sessionUpdate":"turn_completed","prompt_id":"p1","usage":{"inputTokens":1000,"outputTokens":100,"cachedReadTokens":200,"cacheCreationTokens":0,"reasoningTokens":10,"costUsdTicks":20000000000,"modelUsage":{"grok-4":{"inputTokens":800,"outputTokens":80,"cachedReadTokens":200,"cacheCreationTokens":0,"reasoningTokens":10},"grok-4-mini":{"inputTokens":200,"outputTokens":20,"cachedReadTokens":0,"cacheCreationTokens":0,"reasoningTokens":0}}}}}}

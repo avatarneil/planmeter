@@ -104,7 +104,7 @@ testing. Sparkle's private EdDSA update key remains in the release maintainer's 
 | Codex | `$CODEX_HOME`, otherwise `~/.codex`; reads `sessions` and `archived_sessions` | `rate_limits.plan_type` on every usage event, matched to the plan in `auth.json` |
 | Claude Code | `$CLAUDE_CONFIG_DIR`, otherwise the standard `~/.claude` data | The transcript directory; identity from `.claude.json` when available |
 | Antigravity | `$ANTIGRAVITY_DATA_DIR`, otherwise `~/.gemini/antigravity*` and `~/.config/antigravity` `conversations/*.db` | Each conversation directory or T3 instance profile; identity from `settings.json` / `google_accounts.json` |
-| Grok Build | `$GROK_HOME`, otherwise `~/.grok`; reads `sessions/*/updates.jsonl` | One local account |
+| Grok Build | `$GROK_HOME` or `~/.grok`. Reads `agent-host/sessions/*/usage.json`, `agent-host-daemon/sessions/*/usage.json`, and legacy `sessions/*/updates.jsonl`. Sessions with only `session.sqlite` are flagged as missing usage data. | One local account |
 | OpenCode | `$XDG_DATA_HOME/opencode/opencode.db`, otherwise `~/.local/share/opencode/opencode.db` | One local account; token counts and cost per assistant message |
 | Cursor | cursor.com usage log, signed in with the editor's saved login (`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`; `~/.config/Cursor/…` on Linux) or the CLI's `auth.json` | Each distinct login's user ID; email and plan from the editor's cached profile |
 

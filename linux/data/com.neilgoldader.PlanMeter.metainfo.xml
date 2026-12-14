@@ -54,6 +54,11 @@
   </branding>
 
   <releases>
+    <release version="0.5.3" date="2026-12-14">
+      <description>
+        <p>Read Grok Build usage reports from agent-host and agent-host-daemon. Flag sessions missing token counts.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-11-25">
       <description>
         <p>Removed live Antigravity quota checks. Usage history still comes from local conversation databases.</p>

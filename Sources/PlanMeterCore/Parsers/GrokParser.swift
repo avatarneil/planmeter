@@ -1,6 +1,6 @@
 import Foundation
 
-/// Parses Grok Build `sessions/<id>/updates.jsonl`. Ported from T3 Code's
+/// Parses Grok Build agent-host usage files and legacy `updates.jsonl`. Ported from T3 Code's
 /// `parseGrokLine`; usage lands on `turn_completed` updates and is split per
 /// model when `usage.modelUsage` is present.
 public enum GrokParser {
@@ -54,6 +54,22 @@ public enum GrokParser {
             timestampMs = Int64(ts > 1e12 ? ts : ts * 1000)
         }
         guard let timestampMs else { return [] }
+        return records(usage: usage, sessionId: sessionId, promptId: promptId, timestampMs: timestampMs)
+    }
+
+    /// The session summary repeats the turns and has no per-turn dates.
+    static func parseUsageFile(_ data: Data) -> [UsageRecord]? {
+        guard let document = JSON.object(data), let sessionId = JSON.string(document["sessionId"]),
+              let turns = document["turns"] as? [[String: Any]] else { return nil }
+        var result: [UsageRecord] = []
+        for turn in turns {
+            guard let ended = JSON.timestampMs(turn["endedAt"]) else { continue }
+            result += records(usage: turn, sessionId: sessionId, promptId: JSON.string(turn["turnId"]), timestampMs: ended)
+        }
+        return result
+    }
+
+    private static func records(usage: [String: Any], sessionId: String, promptId: String?, timestampMs: Int64) -> [UsageRecord] {
         guard let topLevel = Totals(usage) else { return [] }
 
         var models: [(String, Totals)] = []
@@ -67,14 +83,15 @@ public enum GrokParser {
         if models.isEmpty {
             let totals = topLevel.usage
             if totals.isEmpty { return [] }
+            let model = JSON.string(usage["primaryModelId"]) ?? "grok"
             return [UsageRecord(
                 provider: .grok,
                 timestampMs: timestampMs,
-                model: "grok",
+                model: model,
                 sessionId: sessionId,
                 totals: totals,
                 reportedCostUsd: topLevel.costUsd,
-                dedupeKey: promptId.map { "\(sessionId):\($0):grok" }
+                dedupeKey: promptId.map { "\(sessionId):\($0):\(model)" }
             )]
         }
 
