@@ -33,8 +33,8 @@ struct ScanCacheDocument: Codable {
 public actor ScanCache {
     /// Bump whenever parser output changes shape or semantics; cached entries
     /// are keyed only on file size and mtime, so stale logic would otherwise
-    /// survive a rebuild. Version 9 honors Grok's primary model.
-    static let version = 9
+    /// survive a rebuild. Version 10 recognizes Gemini 4 IDs and free ChatGPT reviews.
+    static let version = 10
     let url: URL
     var files: [String: FileScanEntry] = [:]
     var dirty = false

@@ -144,6 +144,11 @@ suppression, per-content-block dedup for Claude, Antigravity protobuf trajectory
 page where the inputs overlap. Pricing uses LiteLLM's `model_prices_and_context_window.json`, read
 from T3 Code's cached copy when present and fetched directly otherwise.
 
+PlanMeter resolves Antigravity's numeric Gemini 4 Carbon and Neon IDs and uses their LiteLLM rates.
+For account-scoped OpenAI sessions, PlanMeter counts `codex-auto-review` tokens at $0 because
+[OpenAI makes auto-review free for ChatGPT sign-ins](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan).
+API-key reviews retain the rate of the model recorded in the transcript.
+
 ## Cursor
 
 Cursor's chat records keep token counts at zero and its CLI stores none, so local transcripts can't

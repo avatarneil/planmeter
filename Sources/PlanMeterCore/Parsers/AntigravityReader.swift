@@ -47,6 +47,9 @@ public enum AntigravityReader {
         1018: "gemini-3-flash-preview",
         1084: "gemini-3-flash-preview",
         1047: "gemini-3-flash-preview",
+        1437: "gemini-4-carbon-medium",
+        1466: "gemini-4-neon-medium",
+        1467: "gemini-4-neon-high",
     ]
 
     struct MetadataEntry: Sendable {
@@ -73,16 +76,29 @@ public enum AntigravityReader {
     /// or `nil` when the file is unreadable or not an Antigravity conversation DB.
     public static func parseDatabase(path: String, fallbackTimestampMs: Int64) -> [UsageRecord]? {
         let sessionId = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-        guard let candidates = try? readDatabase(path: path, sessionId: sessionId, fallbackTimestampMs: fallbackTimestampMs) else {
+        do {
+            return mergeCandidates(try readDatabase(path: path, sessionId: sessionId, fallbackTimestampMs: fallbackTimestampMs))
+        } catch DecodeError.invalidDatabase {
+            // Closed WAL databases can fail read-only opens after SQLite removes
+            // the sidecars. An immutable read ignores journals, so only retry a
+            // standalone file and discard the result if a writer reappears.
+            func standalone() -> Bool {
+                !["-wal", "-shm", "-journal"].contains { FileManager.default.fileExists(atPath: path + $0) }
+            }
+            guard standalone(),
+                  let candidates = try? readDatabase(path: path, sessionId: sessionId, fallbackTimestampMs: fallbackTimestampMs, immutable: true),
+                  standalone() else { return nil }
+            return mergeCandidates(candidates)
+        } catch {
             return nil
         }
-        return mergeCandidates(candidates)
     }
 
-    static func readDatabase(path: String, sessionId: String, fallbackTimestampMs: Int64) throws -> [Candidate] {
+    static func readDatabase(path: String, sessionId: String, fallbackTimestampMs: Int64, immutable: Bool = false) throws -> [Candidate] {
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK, let db else {
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | (immutable ? SQLITE_OPEN_URI : 0)
+        let filename = immutable ? URL(fileURLWithPath: path).absoluteString + "?immutable=1" : path
+        guard sqlite3_open_v2(filename, &db, flags, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
             throw DecodeError.invalidDatabase
         }

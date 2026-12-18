@@ -54,6 +54,11 @@
   </branding>
 
   <releases>
+    <release version="0.5.4" date="2026-12-18">
+      <description>
+        <p>Recover closed Antigravity sessions, identify Gemini 4 Carbon and Neon, and count ChatGPT auto-review tokens at no cost.</p>
+      </description>
+    </release>
     <release version="0.5.3" date="2026-12-14">
       <description>
         <p>Read Grok Build usage reports from agent-host and agent-host-daemon. Flag sessions missing token counts.</p>

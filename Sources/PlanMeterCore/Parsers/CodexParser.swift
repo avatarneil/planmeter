@@ -8,6 +8,13 @@ public struct CodexScanState: Sendable {
     public var sessionId = ""
     public var lastUsageSignature: String?
     public var sawSessionMeta = false
+    var isChatGPTSession = false
+
+    // OpenAI Help Center 11369540 exempts ChatGPT auto-review checks.
+    // API keys and custom providers retain normal model pricing.
+    func reviewCost(for model: String) -> Double? {
+        isChatGPTSession && model == "codex-auto-review" ? 0 : nil
+    }
     public var suppressingForkCopies = false
     public var forkCopyAnchorMs: Int64 = 0
     public var forkCreatedMs: Int64?
@@ -77,6 +84,8 @@ public enum CodexParser {
         if recordType == "session_meta" {
             if state.sawSessionMeta { return nil }
             state.sawSessionMeta = true
+            state.isChatGPTSession = JSON.bool(payload["account_scoped"]) == true
+                && JSON.string(payload["model_provider"]) == "openai"
             if let id = JSON.string(payload["id"]) ?? JSON.string(payload["session_id"]) { state.sessionId = id }
             if let metaMs = JSON.timestampMs(record["timestamp"]), isForked(payload) {
                 state.suppressingForkCopies = true
@@ -124,7 +133,7 @@ public enum CodexParser {
             let plan = state.turnPlans[turnId] ?? state.lastPlanType
             if let plan { state.lastPlanType = plan }
             return UsageRecord(provider: .codex, timestampMs: timestampMs, model: model, sessionId: threadId,
-                               totals: totals, dedupeKey: key, planType: plan)
+                               totals: totals, reportedCostUsd: state.reviewCost(for: model), dedupeKey: key, planType: plan)
         }
 
         guard JSON.string(payload["type"]) == "token_count" else { return nil }
@@ -168,7 +177,7 @@ public enum CodexParser {
             model: state.model,
             sessionId: state.sessionId,
             totals: totals,
-            reportedCostUsd: nil,
+            reportedCostUsd: state.reviewCost(for: state.model),
             dedupeKey: nil,
             planType: state.lastPlanType
         )

@@ -140,6 +140,18 @@ final class GrokParserTests: XCTestCase {
 }
 
 final class PricingTests: XCTestCase {
+    func testAntigravityGeminiIDsUseCatalogRates() throws {
+        let table = RateTable.from(liteLLMDocument: [
+            "gemini/gemini-4-carbon": ["input_cost_per_token": 0.000004, "output_cost_per_token": 0.00002],
+            "gemini/gemini-4-neon": ["input_cost_per_token": 0.000001, "output_cost_per_token": 0.000005],
+        ], source: "test", fetchedAt: nil)
+        for (id, base) in [(1437, "gemini-4-carbon"), (1466, "gemini-4-neon"), (1467, "gemini-4-neon")] {
+            let label = AntigravityReader.modelName(name: "", id: id)
+            XCTAssertEqual(try XCTUnwrap(table.lookup(label)), table.lookup(base))
+        }
+        XCTAssertNil(table.lookup(AntigravityReader.modelName(name: "", id: 99999)))
+    }
+
     func testAliasesBareNamesWhenUnambiguous() {
         let doc: [String: Any] = [
             "openai/gpt-5.6-luna": ["input_cost_per_token": 0.000001, "output_cost_per_token": 0.000008, "cache_read_input_token_cost": 0.0000001],
@@ -167,6 +179,31 @@ final class PricingTests: XCTestCase {
 }
 
 final class AggregationTests: XCTestCase {
+    func testFreeAutoReviewCountsTokensOnlyForChatGPT() throws {
+        func record(provider: String, scoped: Bool, model: String, modern: Bool) throws -> UsageRecord {
+            var state = CodexScanState()
+            let meta = #"{"type":"session_meta","payload":{"id":"s","account_scoped":\#(scoped),"model_provider":"\#(provider)"}}"#
+            let turn = #"{"type":"turn_context","payload":{"turn_id":"t","model":"\#(model)"}}"#
+            let usage = modern
+                ? #"{"timestamp":"2026-12-01T12:00:00Z","type":"token_usage_record","payload":{"thread_id":"s","turn_id":"t","response_id":"r","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}"#
+                : #"{"timestamp":"2026-12-01T12:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}}"#
+            for line in [meta, turn] { _ = CodexParser.parse(line: Data(line.utf8), state: &state) }
+            return try XCTUnwrap(CodexParser.parse(line: Data(usage.utf8), state: &state))
+        }
+        for modern in [true, false] {
+            let review = "codex-auto-review"
+            let free = try record(provider: "openai", scoped: true, model: review, modern: modern)
+            XCTAssertEqual(free.reportedCostUsd, 0)
+            var cell = Cell()
+            cell.add(free)
+            XCTAssertEqual(cell.totals.total, 15)
+            XCTAssertTrue(cell.unpricedTotals.isEmpty)
+            XCTAssertNil(try record(provider: "custom", scoped: true, model: review, modern: modern).reportedCostUsd)
+            XCTAssertNil(try record(provider: "openai", scoped: false, model: review, modern: modern).reportedCostUsd)
+            XCTAssertNil(try record(provider: "openai", scoped: true, model: "gpt-5.6-luna", modern: modern).reportedCostUsd)
+        }
+    }
+
     func testDayBucketingUsesLocalCalendar() {
         var cells: [CellKey: Cell] = [:]
         let ms: Int64 = 1_788_400_000_000
@@ -283,6 +320,31 @@ final class AccountDiscoveryTests: XCTestCase {
             [conversationsDir.standardizedFileURL.path]
         )
         XCTAssertFalse(discovery.planLimitTargets.contains { $0.provider == .antigravity })
+    }
+
+    func testAntigravityNeonReadsLiveAndClosedWAL() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Neon #? \(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("session.db").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        // Step field 9 holds usage with model IDs 1466 and 1467 and one input token each.
+        let sql = """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE steps (idx INTEGER, metadata BLOB);
+        INSERT INTO steps VALUES (1, X'4A0508BA0B1001'), (2, X'4A0508BB0B1001');
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        let expected = ["gemini-4-neon-high", "gemini-4-neon-medium"]
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + "-wal"))
+        XCTAssertEqual(AntigravityReader.parseDatabase(path: path, fallbackTimestampMs: 0)?.map(\.model).sorted(), expected)
+        XCTAssertEqual(sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        // Some SQLite builds keep empty sidecars after close.
+        let standalone = dir.appendingPathComponent("closed.db").path
+        try FileManager.default.copyItem(atPath: path, toPath: standalone)
+        XCTAssertEqual(AntigravityReader.parseDatabase(path: standalone, fallbackTimestampMs: 0)?.map(\.model).sorted(), expected)
     }
 
     func testAntigravityReaderAndScannerParseProtoTrajectoryAndEffortPricing() async throws {
